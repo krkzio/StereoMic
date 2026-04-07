@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ESP32-S3 Live Audio Stream</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background-color: #f4f4f9;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            margin: 0;
+        }
+        .container {
+            background: white;
+            padding: 30px;
+            border-radius: 10px;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.1);
+            text-align: center;
+            max-width: 400px;
+            width: 100%;
+        }
+        input {
+            width: 80%;
+            padding: 10px;
+            margin-bottom: 20px;
+            border: 1px solid #ccc;
+            border-radius: 5px;
+            text-align: center;
+            font-size: 16px;
+        }
+        button {
+            padding: 10px 20px;
+            font-size: 16px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            margin: 5px;
+        }
+        .btn-start { background-color: #28a745; color: white; }
+        .btn-stop { background-color: #dc3545; color: white; }
+        #status {
+            margin-top: 20px;
+            font-weight: bold;
+            color: #555;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>ESP32-S3 Audio Stream</h2>
+    <p>Nhập địa chỉ IP của ESP32:</p>
+    <input type="text" id="esp_ip" value="192.168.102.8" placeholder="Ví dụ: 192.168.1.100">
+    <br>
+    <button class="btn-start" onclick="startStream()">Bắt đầu (Start)</button>
+    <button class="btn-stop" onclick="stopStream()">Dừng (Stop)</button>
+    <div id="status">Trạng thái: Chưa kết nối</div>
+</div>
+
+<script>
+    let audioCtx;
+    let socket;
+    let nextPlayTime = 0;
+
+    function updateStatus(msg, color) {
+        const statusEl = document.getElementById('status');
+        statusEl.innerText = "Trạng thái: " + msg;
+        statusEl.style.color = color;
+    }
+
+    function startStream() {
+        if (!audioCtx) {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+        }
+        if (audioCtx.state === 'suspended') {
+            audioCtx.resume();
+        }
+
+        const esp_ip = document.getElementById('esp_ip').value.trim();
+        if (!esp_ip) {
+            alert("Vui lòng nhập IP!");
+            return;
+        }
+
+        if (socket && socket.readyState === WebSocket.OPEN) {
+            console.log("Đã kết nối rồi!");
+            return;
+        }
+
+        updateStatus("Đang kết nối...", "#ffc107");
+        socket = new WebSocket("ws://" + esp_ip + ":81/");
+        socket.binaryType = "arraybuffer";
+
+        socket.onopen = () => {
+            updateStatus("Đã kết nối & Đang phát!", "#28a745");
+            nextPlayTime = audioCtx.currentTime + 0.1;
+        };
+
+        socket.onclose = () => {
+            updateStatus("Đã ngắt kết nối.", "#dc3545");
+        };
+
+        socket.onerror = (err) => {
+            updateStatus("Lỗi kết nối WebSocket!", "#dc3545");
+            console.error("WebSocket Error:", err);
+        };
+
+        socket.onmessage = (event) => {
+            let pcm = new Int16Array(event.data);
+            let floatArray = new Float32Array(pcm.length);
+
+            // Normalize 16-bit PCM (-32768 to 32767) sang Float32 (-1.0 to 1.0)
+            for (let i = 0; i < pcm.length; i++) {
+                floatArray[i] = pcm[i] / 32768.0;
+            }
+
+            // Tạo buffer và đưa dữ liệu vào kênh 0 (Mono)
+            let buf = audioCtx.createBuffer(1, floatArray.length, 16000);
+            buf.getChannelData(0).set(floatArray);
+
+            let src = audioCtx.createBufferSource();
+            src.buffer = buf;
+            src.connect(audioCtx.destination);
+
+            // --- Logic Xếp Hàng Âm Thanh (Audio Scheduling) ---
+            let currentTime = audioCtx.currentTime;
+            
+            // Nếu mạng bị lag, thời gian hiện tại vượt qua thời gian dự kiến phát
+            if (nextPlayTime < currentTime) {
+                console.warn("Mạng lag, reset buffer");
+                nextPlayTime = currentTime + 0.05; // Đệm thêm 50ms rồi mới phát tiếp
+            }
+
+            // Đặt lịch phát nối tiếp
+            src.start(nextPlayTime);
+            
+            // Cập nhật mốc thời gian cho gói tin tiếp theo
+            nextPlayTime += buf.duration;
+        };
+    }
+
+    function stopStream() {
+        if (socket) {
+            socket.close();
+        }
+        if (audioCtx) {
+            audioCtx.suspend();
+        }
+        updateStatus("Đã dừng.", "#555");
+    }
+</script>
+
+</body>
+</html>
